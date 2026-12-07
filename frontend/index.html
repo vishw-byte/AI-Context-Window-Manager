@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="AI Context Window Manager - Prompt Optimizer MVP for analyzing, optimizing, and reducing token usage in LLM prompts.">
+  <title>AI Context Window Manager — Prompt Optimizer</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Top App Navigation -->
+  <header class="app-header">
+    <div class="header-container">
+      <div class="brand">
+        <div class="brand-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect>
+            <line x1="3" y1="9" x2="21" y2="9"></line>
+            <line x1="9" y1="21" x2="9" y2="9"></line>
+          </svg>
+        </div>
+        <div>
+          <h1 class="app-title">AI Context Window Manager</h1>
+          <p class="app-subtitle">Analyze, optimize, and reduce unnecessary tokens in your prompts.</p>
+        </div>
+      </div>
+      <div class="header-status">
+        <div class="status-badge" id="backendStatusBadge" title="Backend Server Status">
+          <span class="status-dot demo"></span>
+          <span class="status-text">Mode: <strong id="modeLabel">Preview Demo</strong></span>
+        </div>
+        <div class="status-badge" id="ollamaStatusBadge" title="LM Studio LLM Engine Status">
+          <span class="status-dot standby"></span>
+          <span class="status-text">LM Studio: <span id="ollamaLabel">Standby</span></span>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <!-- Demo Notice Banner -->
+  <aside class="demo-banner" id="demoBanner" role="region" aria-label="Demo notice">
+    <div class="demo-banner-content">
+      <span class="demo-badge" id="demoBadge">PHASE 1 UI PREVIEW</span>
+      <p id="demoBannerText">
+        <strong>Interactive Demo Mode Active:</strong> You can test live counting, sample prompts, context budget calculations, and optimization with LM Studio (or preview simulation if offline).
+      </p>
+    </div>
+    <div class="demo-banner-actions">
+      <button type="button" class="btn-text-action" id="loadSampleVerboseBtn" title="Load a verbose sample prompt for demonstration">
+        Load Verbose Sample
+      </button>
+      <button type="button" class="btn-text-action" id="loadSampleTechBtn" title="Load a technical sample prompt">
+        Load Technical Sample
+      </button>
+    </div>
+  </aside>
+
+  <main class="main-container">
+    <!-- Context Budget Configuration Bar -->
+    <section class="card budget-card" aria-labelledby="budgetSectionTitle">
+      <div class="budget-header">
+        <div>
+          <h2 id="budgetSectionTitle" class="section-title">Context Budget Configuration</h2>
+          <p class="section-desc">
+            Set your target demonstration context window limit to simulate prompt budget utilization.
+            <span class="budget-note">(Prototype demonstration setting — does not modify live external platform limits)</span>
+          </p>
+        </div>
+        <div class="budget-presets" role="group" aria-label="Context budget presets">
+          <button type="button" class="btn-chip" data-budget="2048">2K (2,048)</button>
+          <button type="button" class="btn-chip active" data-budget="4096">4K (4,096)</button>
+          <button type="button" class="btn-chip" data-budget="8192">8K (8,192)</button>
+          <button type="button" class="btn-chip" data-budget="16384">16K (16,384)</button>
+          <button type="button" class="btn-chip" data-budget="32768">32K (32,768)</button>
+          <div class="custom-budget-wrapper">
+            <label for="customBudgetInput" class="sr-only">Custom Budget Tokens</label>
+            <input type="number" id="customBudgetInput" min="512" max="2000000" step="512" value="4096" placeholder="Custom">
+            <span class="budget-unit">tokens</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Side-by-Side Prompt Workspace -->
+    <div class="workspace-grid">
+      <!-- Section A: Original Prompt Input -->
+      <section class="card prompt-card" aria-labelledby="originalPromptHeading">
+        <div class="card-header">
+          <div class="card-title-group">
+            <span class="step-indicator">Step 1</span>
+            <span class="step-tag before-tag">Before</span>
+            <h2 id="originalPromptHeading" class="card-title">Original Prompt</h2>
+          </div>
+          <button type="button" class="btn-ghost btn-sm" id="clearBtn" title="Clear input text" disabled>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+            </svg>
+            Clear
+          </button>
+        </div>
+
+        <div class="textarea-wrapper">
+          <textarea
+            id="originalPromptInput"
+            placeholder="Type or paste your prompt here (e.g., instructions, task specifications, context for an LLM)..."
+            rows="10"
+            spellcheck="false"
+          ></textarea>
+        </div>
+
+        <!-- Live Metrics Bar -->
+        <div class="live-counter-bar">
+          <div class="counter-item">
+            <span class="counter-label">Characters:</span>
+            <span class="counter-value" id="origCharCount">0</span>
+          </div>
+          <div class="counter-item">
+            <span class="counter-label">Words:</span>
+            <span class="counter-value" id="origWordCount">0</span>
+          </div>
+          <div class="counter-item highlight">
+            <span class="counter-label">Est. Tokens:</span>
+            <span class="counter-value" id="origTokenCount">0</span>
+          </div>
+        </div>
+
+        <!-- Actions -->
+        <div class="card-actions">
+          <button type="button" class="btn btn-secondary" id="analyzeBtn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            Analyze Prompt
+          </button>
+          <button type="button" class="btn btn-primary" id="optimizeBtn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"></polygon>
+            </svg>
+            Optimize Prompt
+          </button>
+        </div>
+      </section>
+
+      <!-- Section C: Optimized Prompt Output -->
+      <section class="card prompt-card" aria-labelledby="optimizedPromptHeading">
+        <div class="card-header">
+          <div class="card-title-group">
+            <span class="step-indicator success">Step 2</span>
+            <span class="step-tag after-tag">After</span>
+            <h2 id="optimizedPromptHeading" class="card-title">Optimized Prompt</h2>
+          </div>
+          <span class="intent-badge" id="sourceIndicatorBadge" title="Optimization engine source">
+            Intent-Preserving
+          </span>
+        </div>
+
+        <div class="textarea-wrapper">
+          <textarea
+            id="optimizedPromptOutput"
+            placeholder="Optimized prompt will appear here after analysis and optimization. Your original prompt remains unchanged..."
+            rows="10"
+            readonly
+            spellcheck="false"
+          ></textarea>
+          <div class="loading-overlay" id="loadingOverlay" aria-hidden="true">
+            <div class="spinner"></div>
+            <p class="loading-text" id="loadingText">Synthesizing optimized prompt...</p>
+          </div>
+        </div>
+
+        <!-- Live Metrics Bar for Optimized -->
+        <div class="live-counter-bar">
+          <div class="counter-item">
+            <span class="counter-label">Characters:</span>
+            <span class="counter-value" id="optCharCount">0</span>
+          </div>
+          <div class="counter-item">
+            <span class="counter-label">Words:</span>
+            <span class="counter-value" id="optWordCount">0</span>
+          </div>
+          <div class="counter-item highlight teal">
+            <span class="counter-label">Est. Tokens:</span>
+            <span class="counter-value" id="optTokenCount">0</span>
+          </div>
+        </div>
+
+        <!-- Actions -->
+        <div class="card-actions">
+          <button type="button" class="btn btn-secondary" id="regenerateBtn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="23 4 23 10 17 10"></polyline>
+              <polyline points="1 20 1 14 7 14"></polyline>
+              <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"></path>
+            </svg>
+            Regenerate
+          </button>
+          <button type="button" class="btn btn-teal" id="copyBtn" disabled>
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            <span id="copyBtnText">Copy Optimized Prompt</span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <!-- Metrics Row: Section B & Section D -->
+    <div class="metrics-grid">
+      <!-- Section B: Original Prompt Analysis Card -->
+      <section class="card analysis-card" aria-labelledby="analysisHeading">
+        <div class="card-header">
+          <h2 id="analysisHeading" class="card-title">Original Prompt Analysis</h2>
+          <span class="badge-neutral" id="tokenizerInfoBadge">Tokenizer: cl100k_base (Est.)</span>
+        </div>
+
+        <div class="analysis-stats">
+          <div class="stat-box">
+            <span class="stat-number" id="detailCharCount">0</span>
+            <span class="stat-title">Characters</span>
+          </div>
+          <div class="stat-box">
+            <span class="stat-number" id="detailWordCount">0</span>
+            <span class="stat-title">Words</span>
+          </div>
+          <div class="stat-box accent">
+            <span class="stat-number" id="detailTokenCount">0</span>
+            <span class="stat-title">Token Count</span>
+            <span class="stat-sublabel" id="tokenMethodLabel">Standard Token Estimate (~4 chars/token)</span>
+          </div>
+        </div>
+
+        <!-- Context Budget Gauge -->
+        <div class="budget-gauge-container">
+          <div class="gauge-meta">
+            <span class="gauge-title">Estimated Context Budget Utilization</span>
+            <span class="gauge-value" id="budgetPercentageLabel">0.00%</span>
+          </div>
+          <div class="progress-track" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" id="budgetProgressTrack">
+            <div class="progress-fill" id="budgetProgressFill" style="width: 0%;"></div>
+          </div>
+          <p class="gauge-footer">
+            Consumes <strong id="budgetRatioText">0 / 4,096 tokens</strong> of configured prototype context budget.
+          </p>
+        </div>
+      </section>
+
+      <!-- Section D: Before-and-After Comparison Card -->
+      <section class="card comparison-card" id="comparisonSection" aria-labelledby="comparisonHeading">
+        <div class="card-header">
+          <div class="card-title-group">
+            <span class="step-indicator">Step 3</span>
+            <h2 id="comparisonHeading" class="card-title">Before-and-After Comparison</h2>
+          </div>
+          <div class="header-badges">
+            <span class="badge-neutral" id="compTokenizerBadge" title="Token Counting Engine">Tokenizer: cl100k_base</span>
+            <span class="badge-success" id="savingsBadge">Ready for Optimization</span>
+          </div>
+        </div>
+
+        <!-- Before vs After Prompt Text Comparison Panes -->
+        <div class="comparison-text-container">
+          <!-- Before Pane -->
+          <div class="comparison-pane before-pane" id="compBeforePane">
+            <div class="pane-header">
+              <div class="pane-title-group">
+                <span class="pane-badge before-badge">Before</span>
+                <span class="pane-title">Original Prompt</span>
+              </div>
+              <div class="pane-meta">
+                <span class="pane-stat" id="compBeforeWordsBadge">0 words</span>
+                <span class="pane-stat-dot">•</span>
+                <span class="pane-stat" id="compBeforeTokensBadge">0 tokens</span>
+              </div>
+            </div>
+            <div class="pane-content-wrapper">
+              <div class="pane-content" id="compBeforePrompt" tabindex="0" role="region" aria-label="Original Prompt Before Optimization">Awaiting prompt input...</div>
+            </div>
+          </div>
+
+          <!-- After Pane -->
+          <div class="comparison-pane after-pane" id="compAfterPane">
+            <div class="pane-header">
+              <div class="pane-title-group">
+                <span class="pane-badge after-badge">After</span>
+                <span class="pane-title">Optimized Prompt</span>
+              </div>
+              <div class="pane-meta">
+                <span class="provider-pill" id="compProviderPill">Awaiting optimization</span>
+                <span class="pane-stat" id="compAfterWordsBadge">0 words</span>
+                <span class="pane-stat-dot">•</span>
+                <span class="pane-stat" id="compAfterTokensBadge">0 tokens</span>
+              </div>
+            </div>
+            <div class="pane-content-wrapper">
+              <div class="pane-content" id="compAfterPrompt" tabindex="0" role="region" aria-label="Optimized Prompt After Optimization">Awaiting optimization...</div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Comparison Metrics Stats (All 8 metrics accounted for) -->
+        <div class="comparison-stats">
+          <div class="comparison-stat-item">
+            <span class="comp-label">Original Words</span>
+            <span class="comp-val" id="compOriginalWords">0</span>
+            <span class="comp-sublabel">Whitespace separated</span>
+          </div>
+          <div class="comparison-stat-item">
+            <span class="comp-label">Optimized Words</span>
+            <span class="comp-val" id="compOptimizedWords">0</span>
+            <span class="comp-sublabel">Whitespace separated</span>
+          </div>
+          <div class="comparison-stat-item">
+            <span class="comp-label" id="compOrigTokenLabel">Original Tokens</span>
+            <span class="comp-val" id="compOriginalTokens">0</span>
+            <span class="comp-sublabel" id="compOrigTokenSublabel">cl100k_base BPE</span>
+          </div>
+          <div class="comparison-stat-item">
+            <span class="comp-label" id="compOptTokenLabel">Optimized Tokens</span>
+            <span class="comp-val" id="compOptimizedTokens">0</span>
+            <span class="comp-sublabel" id="compOptTokenSublabel">cl100k_base BPE</span>
+          </div>
+          <div class="comparison-stat-item highlight-saved" id="compSavedStatBox">
+            <span class="comp-label">Tokens Saved</span>
+            <span class="comp-val saved" id="compTokensSaved">0</span>
+            <span class="comp-sublabel" id="compSavedSublabel">Original - Optimized</span>
+          </div>
+          <div class="comparison-stat-item highlight-reduction" id="compReductionStatBox">
+            <span class="comp-label">Reduction</span>
+            <span class="comp-val reduction" id="compReductionPct">0.0%</span>
+            <span class="comp-sublabel" id="compReductionSublabel">(Saved / Original) × 100</span>
+          </div>
+        </div>
+
+        <!-- Comparative Progress Bar -->
+        <div class="comparative-visual">
+          <div class="comparative-meta">
+            <span>Visual Token Footprint</span>
+            <span id="visualDeltaText">Awaiting comparison</span>
+          </div>
+          <div class="bar-comparison-container">
+            <div class="bar-row">
+              <span class="bar-name">Original</span>
+              <div class="bar-track">
+                <div class="bar-fill original" id="barOriginal" style="width: 0%;"></div>
+              </div>
+              <span class="bar-count" id="barOriginalCount">0</span>
+            </div>
+            <div class="bar-row">
+              <span class="bar-name">Optimized</span>
+              <div class="bar-track">
+                <div class="bar-fill optimized" id="barOptimized" style="width: 0%;"></div>
+              </div>
+              <span class="bar-count" id="barOptimizedCount">0</span>
+            </div>
+          </div>
+          <p class="comparison-summary" id="comparisonSummaryText">
+            Enter a prompt and click <strong>Optimize Prompt</strong> to view side-by-side token reduction analytics.
+          </p>
+        </div>
+      </section>
+    <!-- Section E: Machine Learning Segment Classification & Constraint Validation -->
+    <section class="card ml-card" id="mlCard" style="display: none;" aria-labelledby="mlHeading">
+      <div class="card-header">
+        <div class="card-title-group">
+          <span class="step-indicator">ML</span>
+          <h2 id="mlHeading" class="card-title">ML Segment Analysis &amp; Constraint Preservation</h2>
+        </div>
+        <span class="badge-neutral" id="mlModelBadge">scikit-learn (TF-IDF + Logistic Regression)</span>
+      </div>
+      <div class="ml-meta-summary">
+        <div class="ml-stat-pill" id="mlRedundantCountPill">
+          <span class="pill-dot red"></span>
+          <span>Redundancies Identified: <strong id="mlRedundantCount">0</strong></span>
+        </div>
+        <div class="ml-stat-pill" id="mlConstraintCountPill">
+          <span class="pill-dot green"></span>
+          <span>Constraints Preserved: <strong id="mlConstraintCount">0</strong></span>
+        </div>
+        <div class="ml-stat-pill" id="mlValidationStatusPill">
+          <span class="pill-dot blue"></span>
+          <span>Validation: <strong id="mlValidationStatus">Passed</strong></span>
+        </div>
+      </div>
+      <div class="ml-segments-container" id="mlSegmentsList">
+        <!-- Rendered dynamically -->
+      </div>
+    </section>
+
+    <!-- Presentation Context Box -->
+    <section class="card presentation-info-card">
+      <div class="info-content">
+        <div class="info-icon">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="10"></circle>
+            <line x1="12" y1="16" x2="12" y2="12"></line>
+            <line x1="12" y1="8" x2="12.01" y2="8"></line>
+          </svg>
+        </div>
+        <div class="info-text">
+          <h3>Academic Presentation Notes: Token Optimization Methodology</h3>
+          <p>
+            This prototype demonstrates non-destructive prompt compression. The optimization rule strictly preserves essential task instructions, edge-case constraints, variables, and required output formatting while eliminating conversational fluff, boilerplate preamble, and redundant phrasing.
+          </p>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Notification Toast -->
+  <div class="toast" id="toast" role="alert" aria-live="assertive">
+    <span class="toast-icon" id="toastIcon"></span>
+    <span class="toast-message" id="toastMessage">Notification message</span>
+  </div>
+
+  <!-- Scripts -->
+  <script src="app.js"></script>
+</body>
+</html>

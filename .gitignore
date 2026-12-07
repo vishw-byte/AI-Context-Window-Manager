@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+backend/venv/
+backend/env/
+ENV/
+env/
+venv/
+.venv
+
+# Environment & local credentials
+.env
+.env.local
+
+# Tiktoken cache (optional to gitignore or keep)
+# backend/data/
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.sublime-project
+*.sublime-workspace
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Tokenizer cache
+backend/data/
