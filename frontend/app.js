@@ -8,20 +8,22 @@
 
   // --- Configuration & State ---
   const CONFIG = {
-    apiBase: 'http://127.0.0.1:8000/api',
+    apiBase: 'http://127.0.0.1:18001/api',
     defaultBudget: 4096,
-    charPerTokenEstimate: 4.0, // Standard rule-of-thumb estimate (~4 chars per token)
+    analyzeDebounceMs: 300,
   };
 
   const state = {
     currentBudget: CONFIG.defaultBudget,
     originalText: '',
     optimizedText: '',
-    isDemoMode: true,
+    isDemoMode: false,
     backendConnected: false,
     modelName: 'gemma-4-e4b-it-qat',
     isProcessing: false,
     lastOptimizationSource: null, // 'backend' | 'demo'
+    analyzeTimerId: null,
+    analyzeSeq: 0,
     stats: {
       original: { chars: 0, words: 0, tokens: 0 },
       optimized: { chars: 0, words: 0, tokens: 0 },
@@ -149,21 +151,76 @@ Constraint: Return only the JSON payload without conversational text.`,
   // --- Utility Functions ---
 
   /**
-   * Count characters, words, and estimate tokens for a given text.
-   * Uses standard empirical approximation (~4 characters per token).
+   * Count exact characters and words locally; token counts are fetched exclusively
+   * from the FastAPI /api/analyze endpoint (tiktoken cl100k_base).
    */
-  function calculateMetrics(text) {
+  function calculateTextStats(text) {
     if (!text || text.trim().length === 0) {
       return { chars: 0, words: 0, tokens: 0 };
     }
 
     const chars = text.length;
-    // Split by whitespace
     const words = text.trim().split(/\s+/).filter(Boolean).length;
-    // Estimate tokens (~4 characters per token for English text)
-    const tokens = Math.max(1, Math.ceil(text.trim().length / CONFIG.charPerTokenEstimate));
+    return { chars, words, tokens: state.stats.original.tokens || 0 };
+  }
 
-    return { chars, words, tokens };
+  function applyExactOriginalAnalysis(data) {
+    state.stats.original = {
+      chars: data.character_count,
+      words: data.word_count,
+      tokens: data.token_count,
+    };
+
+    dom.origCharCount.textContent = data.character_count.toLocaleString();
+    dom.origWordCount.textContent = data.word_count.toLocaleString();
+    dom.origTokenCount.textContent = data.token_count.toLocaleString();
+
+    dom.detailCharCount.textContent = data.character_count.toLocaleString();
+    dom.detailWordCount.textContent = data.word_count.toLocaleString();
+    dom.detailTokenCount.textContent = data.token_count.toLocaleString();
+    dom.tokenMethodLabel.textContent = data.tokenizer_name;
+    if (dom.tokenizerInfoBadge) {
+      dom.tokenizerInfoBadge.textContent = `Tokenizer: ${data.tokenizer_name}`;
+    }
+    if (dom.compBeforeTokensBadge) {
+      dom.compBeforeTokensBadge.textContent = `${data.token_count.toLocaleString()} tokens`;
+    }
+    if (dom.compOriginalTokens) {
+      dom.compOriginalTokens.textContent = data.token_count.toLocaleString();
+    }
+
+    updateBudgetGauge();
+  }
+
+  async function fetchBackendAnalysis(promptText, showFeedbackToast = false) {
+    const seq = ++state.analyzeSeq;
+    const response = await fetch(`${CONFIG.apiBase}/analyze`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        prompt: promptText,
+        context_budget: state.currentBudget,
+      }),
+    });
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      const errMsg = errData.message || errData.error || `HTTP ${response.status} ${response.statusText}`;
+      throw new Error(errMsg);
+    }
+
+    const data = await response.json();
+    if (seq !== state.analyzeSeq || dom.originalPromptInput.value !== promptText) {
+      return data;
+    }
+
+    state.backendConnected = true;
+    state.isDemoMode = false;
+    applyExactOriginalAnalysis(data);
+    if (showFeedbackToast) {
+      showToast(`Analysis complete: ${data.token_count} tokens (${data.tokenizer_name}).`, 'success');
+    }
+    return data;
   }
 
   /**
@@ -232,24 +289,53 @@ Constraint: Return only the JSON payload without conversational text.`,
 
   function handlePromptInput() {
     state.originalText = dom.originalPromptInput.value;
-    const metrics = calculateMetrics(state.originalText);
-    state.stats.original = metrics;
+    const hasText = state.originalText.trim().length > 0;
+    const textStats = calculateTextStats(state.originalText);
 
-    // Update Input Counters
-    dom.origCharCount.textContent = metrics.chars.toLocaleString();
-    dom.origWordCount.textContent = metrics.words.toLocaleString();
-    dom.origTokenCount.textContent = metrics.tokens.toLocaleString();
+    // Update immediate character/word counters
+    dom.origCharCount.textContent = textStats.chars.toLocaleString();
+    dom.origWordCount.textContent = textStats.words.toLocaleString();
+    dom.detailCharCount.textContent = textStats.chars.toLocaleString();
+    dom.detailWordCount.textContent = textStats.words.toLocaleString();
 
-    // Update Detailed Analysis Card
-    dom.detailCharCount.textContent = metrics.chars.toLocaleString();
-    dom.detailWordCount.textContent = metrics.words.toLocaleString();
-    dom.detailTokenCount.textContent = metrics.tokens.toLocaleString();
+    if (state.analyzeTimerId) {
+      clearTimeout(state.analyzeTimerId);
+      state.analyzeTimerId = null;
+    }
 
-    // Update Context Budget Utilization
-    updateBudgetGauge();
+    if (!hasText) {
+      state.analyzeSeq++;
+      state.stats.original = { chars: 0, words: 0, tokens: 0 };
+      dom.origTokenCount.textContent = '0';
+      dom.detailTokenCount.textContent = '0';
+      if (dom.compBeforeTokensBadge) dom.compBeforeTokensBadge.textContent = '0 tokens';
+      if (dom.compOriginalTokens) dom.compOriginalTokens.textContent = '0';
+      updateBudgetGauge();
+    } else {
+      dom.origTokenCount.textContent = '...';
+      dom.detailTokenCount.textContent = '...';
+      if (dom.compBeforeTokensBadge) dom.compBeforeTokensBadge.textContent = '... tokens';
+
+      const snapshot = state.originalText;
+      state.analyzeTimerId = setTimeout(() => {
+        state.analyzeTimerId = null;
+        fetchBackendAnalysis(snapshot, false).catch(() => {
+          if (dom.originalPromptInput.value !== snapshot) return;
+          state.stats.original = { chars: textStats.chars, words: textStats.words, tokens: 0 };
+          dom.origTokenCount.textContent = '—';
+          dom.detailTokenCount.textContent = '—';
+          dom.tokenMethodLabel.textContent = 'Backend offline (exact tiktoken unavailable)';
+          if (dom.tokenizerInfoBadge) {
+            dom.tokenizerInfoBadge.textContent = 'Tokenizer: Backend Offline';
+          }
+          if (dom.compBeforeTokensBadge) dom.compBeforeTokensBadge.textContent = '— tokens';
+          if (dom.compOriginalTokens) dom.compOriginalTokens.textContent = '—';
+          updateBudgetGauge();
+        });
+      }, CONFIG.analyzeDebounceMs);
+    }
 
     // Update Button Disabled States
-    const hasText = state.originalText.trim().length > 0;
     dom.clearBtn.disabled = !hasText || state.isProcessing;
     dom.analyzeBtn.disabled = !hasText || state.isProcessing;
     dom.optimizeBtn.disabled = !hasText || state.isProcessing;
@@ -259,16 +345,10 @@ Constraint: Return only the JSON payload without conversational text.`,
       dom.compBeforePrompt.textContent = hasText ? state.originalText : 'Awaiting prompt input...';
     }
     if (dom.compBeforeWordsBadge) {
-      dom.compBeforeWordsBadge.textContent = `${metrics.words.toLocaleString()} words`;
-    }
-    if (dom.compBeforeTokensBadge) {
-      dom.compBeforeTokensBadge.textContent = `${metrics.tokens.toLocaleString()} tokens`;
+      dom.compBeforeWordsBadge.textContent = `${textStats.words.toLocaleString()} words`;
     }
     if (dom.compOriginalWords) {
-      dom.compOriginalWords.textContent = metrics.words.toLocaleString();
-    }
-    if (dom.compOriginalTokens) {
-      dom.compOriginalTokens.textContent = metrics.tokens.toLocaleString();
+      dom.compOriginalWords.textContent = textStats.words.toLocaleString();
     }
 
     // Reset comparison visual if text is cleared
@@ -287,7 +367,7 @@ Constraint: Return only the JSON payload without conversational text.`,
       dom.compTokensSaved.className = 'comp-val saved';
     }
     if (dom.compReductionPct) {
-      dom.compReductionPct.textContent = '0.0%';
+      dom.compReductionPct.textContent = '0.00%';
       dom.compReductionPct.className = 'comp-val reduction';
     }
     if (dom.compSavedStatBox) {
@@ -370,82 +450,16 @@ Constraint: Return only the JSON payload without conversational text.`,
       return;
     }
 
-    if (!state.isDemoMode) {
-      try {
-        console.log('[API Request] POST /api/analyze initiated', {
-          endpoint: `${CONFIG.apiBase}/analyze`,
-          promptLength: state.originalText.length,
-          budget: state.currentBudget,
-        });
-
-        const response = await fetch(`${CONFIG.apiBase}/analyze`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            prompt: state.originalText,
-            context_budget: state.currentBudget,
-          }),
-        });
-
-        console.log('[API Response] Analyze Status:', response.status);
-
-        if (response.ok) {
-          const data = await response.json();
-          console.log('[API Response] Analyze metrics:', {
-            token_count: data.token_count,
-            word_count: data.word_count,
-            character_count: data.character_count,
-            tokenizer: data.tokenizer_name,
-            is_estimate: data.is_estimate,
-            budget_utilization_pct: data.budget_utilization_pct,
-          });
-
-          state.stats.original = {
-            chars: data.character_count,
-            words: data.word_count,
-            tokens: data.token_count,
-          };
-
-          dom.detailCharCount.textContent = data.character_count.toLocaleString();
-          dom.detailWordCount.textContent = data.word_count.toLocaleString();
-          dom.detailTokenCount.textContent = data.token_count.toLocaleString();
-          dom.tokenMethodLabel.textContent = data.tokenizer_name;
-          if (dom.tokenizerInfoBadge) {
-            dom.tokenizerInfoBadge.textContent = `Tokenizer: ${data.tokenizer_name}`;
-          }
-
-          updateBudgetGauge();
-          showToast(`Analysis complete: ${data.token_count} tokens (${data.tokenizer_name}).`, 'success');
-          return;
-        } else {
-          const errData = await response.json().catch(() => ({}));
-          const errMsg = errData.message || errData.error || `HTTP ${response.status} ${response.statusText}`;
-          console.error('[API Error] Analyze returned non-200:', { status: response.status, details: errMsg });
-          showToast(`Analysis failed: ${errMsg}`, 'error');
-          return;
-        }
-      } catch (err) {
-        console.error('[API Error] Analyze request failed:', err.message || err);
-        showToast(`Analysis request failed: ${err.message || 'Cannot reach API'}`, 'error');
-        return;
+    try {
+      await fetchBackendAnalysis(state.originalText, true);
+    } catch (err) {
+      console.error('[API Error] Analyze request failed:', err.message || err);
+      dom.tokenMethodLabel.textContent = 'Backend offline (exact tiktoken unavailable)';
+      if (dom.tokenizerInfoBadge) {
+        dom.tokenizerInfoBadge.textContent = 'Tokenizer: Backend Offline';
       }
+      showToast(`Analysis failed: ${err.message || 'Cannot reach FastAPI on port 18001'}`, 'error');
     }
-
-    // Demo Mode fallback (when backend is offline)
-    console.log('[Demo Mode] Running client-side heuristic analysis');
-    const metrics = calculateMetrics(state.originalText);
-    state.stats.original = metrics;
-
-    dom.detailCharCount.textContent = metrics.chars.toLocaleString();
-    dom.detailWordCount.textContent = metrics.words.toLocaleString();
-    dom.detailTokenCount.textContent = metrics.tokens.toLocaleString();
-    dom.tokenMethodLabel.textContent = 'Standard Token Estimate (~4 chars/token)';
-    if (dom.tokenizerInfoBadge) {
-      dom.tokenizerInfoBadge.textContent = 'Tokenizer: Heuristic (Demo)';
-    }
-
-    updateBudgetGauge();
-    showToast(`Analysis complete: ${metrics.tokens} tokens estimated (Demo Mode).`, 'info');
   }
 
   async function handleOptimizeClick() {
@@ -503,7 +517,10 @@ Constraint: Return only the JSON payload without conversational text.`,
           const optChars = data.optimized_metrics.character_count;
           const tokensSaved = data.tokens_saved;
           const reductionPct = data.reduction_percentage;
-          const isOriginalRetained = (data.optimized_prompt === rawInput);
+          const isOriginalRetained = Boolean(data.is_fallback);
+          const fallbackReason = (data.ml_analysis && typeof data.ml_analysis.fallback_reason === 'string')
+            ? data.ml_analysis.fallback_reason
+            : '';
 
           state.stats.original = {
             chars: origChars,
@@ -544,7 +561,7 @@ Constraint: Return only the JSON payload without conversational text.`,
             if (isOriginalRetained) {
               dom.sourceIndicatorBadge.textContent = `Original Retained (${data.model_used})`;
               dom.sourceIndicatorBadge.className = 'intent-badge demo-source';
-              dom.sourceIndicatorBadge.title = 'No shorter compression was found while preserving all constraints. Original prompt retained.';
+              dom.sourceIndicatorBadge.title = fallbackReason || 'Original prompt retained safely.';
             } else {
               dom.sourceIndicatorBadge.textContent = `Live LM Studio (${data.model_used})`;
               dom.sourceIndicatorBadge.className = 'intent-badge backend-source';
@@ -565,6 +582,7 @@ Constraint: Return only the JSON payload without conversational text.`,
             source: 'backend',
             modelName: data.model_used,
             isOriginalRetained: isOriginalRetained,
+            fallbackReason: fallbackReason,
             tokenizerName: data.original_metrics?.tokenizer_name,
             isEstimate: data.original_metrics?.is_estimate,
           });
@@ -581,9 +599,9 @@ Constraint: Return only the JSON payload without conversational text.`,
           dom.regenerateBtn.disabled = false;
 
           if (isOriginalRetained) {
-            showToast(`Original prompt retained: No shorter version found without losing requirements.`, 'info');
+            showToast(fallbackReason ? `Original prompt retained: ${fallbackReason}` : 'Original prompt retained: No shorter version found without losing requirements.', 'info');
           } else {
-            showToast(`Optimized via LM Studio (${data.model_used})! Saved ${tokensSaved} tokens (${reductionPct}%).`, 'success');
+            showToast(`Optimized via LM Studio (${data.model_used})! Saved ${tokensSaved} tokens (${Number(reductionPct).toFixed(2)}%).`, 'success');
           }
           return;
         } else {
@@ -615,9 +633,11 @@ Constraint: Return only the JSON payload without conversational text.`,
         dom.optimizedPromptOutput.value = optimized;
         state.lastOptimizationSource = 'demo';
 
-        // Calculate metrics locally
-        const origMetrics = calculateMetrics(rawInput);
-        const optMetrics = calculateMetrics(optimized);
+        // Calculate character/word stats without fabricating exact token counts
+        const origMetrics = calculateTextStats(rawInput);
+        const optMetrics = calculateTextStats(optimized);
+        const tokensSaved = origMetrics.tokens - optMetrics.tokens;
+        const reductionPct = origMetrics.tokens > 0 ? parseFloat(((tokensSaved / origMetrics.tokens) * 100).toFixed(2)) : 0.0;
 
         state.stats.original = origMetrics;
         state.stats.optimized = optMetrics;
@@ -649,8 +669,8 @@ Constraint: Return only the JSON payload without conversational text.`,
         dom.copyBtn.disabled = false;
         dom.regenerateBtn.disabled = false;
 
-        const tokensSaved = origMetrics.tokens - optMetrics.tokens;
-        const reductionPct = origMetrics.tokens > 0 ? parseFloat(((tokensSaved / origMetrics.tokens) * 100).toFixed(1)) : 0.0;
+        const computedTokensSaved = origMetrics.tokens - optMetrics.tokens;
+        const computedReductionPct = origMetrics.tokens > 0 ? parseFloat(((computedTokensSaved / origMetrics.tokens) * 100).toFixed(2)) : 0.0;
 
         // Update Section D Comparison Card
         renderComparisonMetrics({
@@ -660,8 +680,8 @@ Constraint: Return only the JSON payload without conversational text.`,
           optTokens: optMetrics.tokens,
           origWords: origMetrics.words,
           optWords: optMetrics.words,
-          tokensSavedOverride: tokensSaved,
-          reductionPctOverride: reductionPct,
+          tokensSavedOverride: computedTokensSaved,
+          reductionPctOverride: computedReductionPct,
           source: 'demo',
           modelName: '',
           isOriginalRetained: false,
@@ -693,6 +713,7 @@ Constraint: Return only the JSON payload without conversational text.`,
     let source = 'backend';
     let modelName = '';
     let isOriginalRetained = false;
+    let fallbackReason = '';
     let tokenizerName = '';
     let isEstimate = false;
 
@@ -708,6 +729,7 @@ Constraint: Return only the JSON payload without conversational text.`,
       source = options.source || 'backend';
       modelName = options.modelName || '';
       isOriginalRetained = Boolean(options.isOriginalRetained);
+      fallbackReason = options.fallbackReason || '';
       tokenizerName = options.tokenizerName || '';
       isEstimate = Boolean(options.isEstimate);
     } else {
@@ -730,8 +752,8 @@ Constraint: Return only the JSON payload without conversational text.`,
       : (origTokens - optTokens);
 
     const reductionPct = typeof reductionPctOverride === 'number'
-      ? reductionPctOverride.toFixed(1)
-      : (origTokens > 0 ? ((tokensSaved / origTokens) * 100).toFixed(1) : '0.0');
+      ? reductionPctOverride.toFixed(2)
+      : (origTokens > 0 ? ((tokensSaved / origTokens) * 100).toFixed(2) : '0.00');
 
     state.stats.tokensSaved = tokensSaved;
     state.stats.reductionPct = parseFloat(reductionPct);
@@ -800,7 +822,7 @@ Constraint: Return only the JSON payload without conversational text.`,
       dom.compTokensSaved.textContent = '0';
       dom.compTokensSaved.className = 'comp-val';
       dom.compTokensSaved.style.color = 'var(--text-muted)';
-      dom.compReductionPct.textContent = '0.0%';
+      dom.compReductionPct.textContent = '0.00%';
       dom.compReductionPct.className = 'comp-val';
       dom.compReductionPct.style.color = 'var(--text-muted)';
 
@@ -810,7 +832,9 @@ Constraint: Return only the JSON payload without conversational text.`,
       dom.savingsBadge.className = 'badge-neutral';
       dom.savingsBadge.textContent = `Original Prompt Retained${sourceTag}`;
       dom.visualDeltaText.textContent = 'Original retained (0 saved)';
-      dom.comparisonSummaryText.textContent = `No shorter valid compression was achieved while preserving essential requirements. The original prompt (${origTokens} tokens) was retained.`;
+      dom.comparisonSummaryText.textContent = fallbackReason
+        ? `Original prompt retained (${effectiveModel}): ${fallbackReason}`
+        : `No shorter valid compression was achieved while preserving essential requirements. The original prompt (${origTokens} tokens) was retained.`;
     } else if (tokensSaved > 0) {
       dom.compTokensSaved.textContent = `+${tokensSaved.toLocaleString()}`;
       dom.compTokensSaved.className = 'comp-val saved';
@@ -830,7 +854,7 @@ Constraint: Return only the JSON payload without conversational text.`,
       dom.compTokensSaved.textContent = '0';
       dom.compTokensSaved.className = 'comp-val';
       dom.compTokensSaved.style.color = 'var(--text-muted)';
-      dom.compReductionPct.textContent = '0.0%';
+      dom.compReductionPct.textContent = '0.00%';
       dom.compReductionPct.className = 'comp-val';
       dom.compReductionPct.style.color = 'var(--text-muted)';
 
@@ -1068,7 +1092,7 @@ Constraint: Return only the JSON payload without conversational text.`,
             dom.demoBanner.classList.add('connected');
             if (dom.demoBadge) dom.demoBadge.textContent = 'LIVE BACKEND ACTIVE';
             if (dom.demoBannerText) {
-              dom.demoBannerText.innerHTML = `<strong>Backend Connected:</strong> Real-time LM Studio optimization (<code>${modelName}</code>) and exact tiktoken counting active.`;
+              dom.demoBannerText.innerHTML = `<strong>Backend Connected:</strong> Real-time LM Studio optimization (<code>${escapeHtml(modelName)}</code>) and exact tiktoken counting active.`;
             }
           }
         } else {
@@ -1162,7 +1186,11 @@ Constraint: Return only the JSON payload without conversational text.`,
     registerEvents();
     setBudget(CONFIG.defaultBudget);
     handlePromptInput();
-    checkBackendHealth();
+    checkBackendHealth().then(() => {
+      if (state.backendConnected && dom.originalPromptInput.value.trim()) {
+        fetchBackendAnalysis(dom.originalPromptInput.value, false).catch(() => {});
+      }
+    });
   }
 
   if (document.readyState === 'loading') {

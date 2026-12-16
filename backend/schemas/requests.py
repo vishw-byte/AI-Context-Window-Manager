@@ -39,6 +39,7 @@ class PromptOptimizeRequest(BaseModel):
     )
     model: Optional[str] = Field(
         default=None,
+        max_length=200,
         description="Optional override for the LM Studio model ID (defaults to gemma-4-e4b-it-qat).",
     )
 

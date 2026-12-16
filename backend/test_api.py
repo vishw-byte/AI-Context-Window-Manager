@@ -967,6 +967,339 @@ class TestPromptOptimizerAPI(unittest.TestCase):
             self.assertTrue(any("empty" in m.lower() for m in meta["missing_constraints"]))
         print("[PASS] test_required_10_empty_candidate")
 
+    # --- Polite-Wrapped Technical Requirements & Gemma Generation Safety Tests ---
+
+    def test_classifier_preserves_polite_wrapped_technical_requirements(self):
+        """Polite-wrapped instructions with act, add, provide, include, ensure, and docstrings must not be flagged redundant."""
+        from ml.classifier import PromptSegmentClassifier
+        from ml.dataset import REDUNDANT_OR_VERBOSE
+
+        clf = PromptSegmentClassifier()
+        polite_technical_segments = [
+            "I am hoping that you could please act as a world-class professional Python software architect and full-stack engineer.",
+            "Also, please make sure that you do not forget to add detailed docstrings for every single function and class, because readability and code maintainability are top priorities for our team.",
+            "Could you please provide a runnable code snippet with type hints?",
+            "Please ensure all responses include unit tests.",
+            "Kindly add a clear docstring to each public method.",
+        ]
+        for seg in polite_technical_segments:
+            label, _conf = clf.classify_segment(seg)
+            self.assertNotEqual(
+                label,
+                REDUNDANT_OR_VERBOSE,
+                f"Polite-wrapped requirement misclassified as redundant: '{seg}'",
+            )
+
+        # Standalone filler must still be caught
+        filler_label, _ = clf.classify_segment("Thank you very much in advance, I really appreciate your help!")
+        self.assertEqual(filler_label, REDUNDANT_OR_VERBOSE)
+        print("[PASS] test_classifier_preserves_polite_wrapped_technical_requirements")
+
+    def test_lmstudio_payload_disables_reasoning_and_rejects_truncated_output(self):
+        """Verify _call_chat_completion sets reasoning_effort='none', max_tokens, and rejects finish_reason='length'."""
+        import asyncio
+        from unittest.mock import MagicMock
+
+        svc = LMStudioService()
+        mock_response = MagicMock()
+        mock_response.status_code = 200
+        mock_response.json.return_value = {
+            "choices": [{"finish_reason": "length", "message": {"content": "Truncated output..."}}]
+        }
+
+        mock_client = AsyncMock()
+        mock_client.post.return_value = mock_response
+
+        result = asyncio.run(
+            svc._call_chat_completion(
+                client=mock_client,
+                system_prompt="sys",
+                user_prompt="usr",
+                target_model="gemma-4-e4b-it-qat",
+                max_tokens=256,
+            )
+        )
+        sent_payload = mock_client.post.call_args.kwargs["json"]
+        self.assertEqual(sent_payload["reasoning_effort"], "none")
+        self.assertEqual(sent_payload["max_tokens"], 256)
+        self.assertEqual(result, "")
+        print("[PASS] test_lmstudio_payload_disables_reasoning_and_rejects_truncated_output")
+
+    def test_unhandled_exception_does_not_leak_stack_trace(self):
+        """Unexpected backend errors return sanitized 500 JSON without tracebacks."""
+        safe_client = TestClient(app, raise_server_exceptions=False)
+        with patch.object(lmstudio_service, "optimize_prompt", new_callable=AsyncMock) as mock_opt:
+            mock_opt.side_effect = RuntimeError("Sensitive internal path C:/secret/trace")
+            response = safe_client.post("/api/optimize", json={"prompt": "Hello world test"})
+            self.assertEqual(response.status_code, 500)
+            data = response.json()
+            self.assertEqual(data["error"], "Internal Server Error")
+            self.assertNotIn("Sensitive internal path", data["message"])
+        print("[PASS] test_unhandled_exception_does_not_leak_stack_trace")
+
+    def test_streaming_sse_completion_and_truncation_rejection(self):
+        """Verify streaming _call_chat_completion assembles chunks and rejects finish_reason='length'."""
+        import asyncio
+        from unittest.mock import MagicMock
+
+        class FakeStreamResponse:
+            def __init__(self, status_code, lines):
+                self.status_code = status_code
+                self._lines = lines
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def aiter_lines(self):
+                for ln in self._lines:
+                    yield ln
+
+            async def aread(self):
+                return b""
+
+        svc = LMStudioService()
+        mock_client = MagicMock()
+        mock_client.stream.side_effect = [
+            FakeStreamResponse(200, [
+                'data: {"choices":[{"delta":{"content":"Act as "},"finish_reason":null}]}',
+                'data: {"choices":[{"delta":{"content":"a Dev."},"finish_reason":"stop"}]}',
+                'data: [DONE]',
+            ]),
+            FakeStreamResponse(200, [
+                'data: {"choices":[{"delta":{"content":"Truncated"},"finish_reason":"length"}]}',
+                'data: [DONE]',
+            ]),
+        ]
+
+        res_ok = asyncio.run(
+            svc._call_chat_completion(
+                client=mock_client,
+                system_prompt="sys",
+                user_prompt="usr",
+                target_model="gemma-4-e4b-it-qat",
+                max_tokens=256,
+                stream=True,
+            )
+        )
+        self.assertEqual(res_ok, "Act as a Dev.")
+
+        res_trunc = asyncio.run(
+            svc._call_chat_completion(
+                client=mock_client,
+                system_prompt="sys",
+                user_prompt="usr",
+                target_model="gemma-4-e4b-it-qat",
+                max_tokens=256,
+                stream=True,
+            )
+        )
+        self.assertEqual(res_trunc, "")
+        print("[PASS] test_streaming_sse_completion_and_truncation_rejection")
+
+    def test_validator_ignores_slash_pairs_and_omitting_meta_phrase(self):
+        """Ensure slash-separated status/algo tokens (401/422, HS256/RS256) are not treated as math formulas."""
+        from ml.validator import ConstraintValidator
+
+        prompt = (
+            "Build a REST API using JWT (HS256/RS256) with offset/limit pagination, "
+            "HTTP 401/422 error responses, without omitting any details, and without storing passwords. "
+            "Compute subtotal using sum(prices) / len(prices)."
+        )
+        reqs = ConstraintValidator.extract_key_requirements(prompt)
+        self.assertFalse(any("401/422" in f or "HS256/RS256" in f or "offset/limit" in f for f in reqs["formulas"]))
+        self.assertTrue(any("sum(prices) / len(prices)" in f for f in reqs["formulas"]))
+        self.assertFalse(any("omitting" in p["target"] for p in reqs["prohibitions"]))
+        self.assertTrue(any("storing passwords" in p["target"] for p in reqs["prohibitions"]))
+        print("[PASS] test_validator_ignores_slash_pairs_and_omitting_meta_phrase")
+
+    def test_timeout_config_and_stalled_read_timeout(self):
+        """Verify split read_timeout/total timeout configuration and ReadTimeout error surfacing."""
+        import asyncio
+        import httpx
+
+        svc = LMStudioService(timeout_seconds=240.0, read_timeout_seconds=90.0)
+        self.assertEqual(svc.timeout, 240.0)
+        self.assertEqual(svc.read_timeout, 90.0)
+
+        with patch.object(svc, "check_health", new_callable=AsyncMock) as mock_health, \
+             patch.object(svc, "_call_chat_completion", new_callable=AsyncMock) as mock_chat:
+            mock_health.return_value = (True, ["gemma-4-e4b-it-qat"])
+            mock_chat.side_effect = httpx.ReadTimeout("stalled")
+            with self.assertRaises(LMStudioServiceError) as ctx:
+                asyncio.run(svc.optimize_prompt("Hello please write a Python function.", token_service=self.token_service))
+            self.assertIn("90.0", str(ctx.exception))
+        print("[PASS] test_timeout_config_and_stalled_read_timeout")
+
+    def test_complex_constraint_heavy_valid_compression_accepted(self):
+        """Complex constraint-heavy prompt with roles, states, retry intervals, bounds, paths, and sections passes validation when validly compressed."""
+        from ml.classifier import PromptSegmentClassifier
+        from ml.validator import ConstraintValidator
+
+        orig = (
+            "Hello there! Please act as a Python FastAPI architect and build a payment service in `app/services/`.\n"
+            "Enforce roles (`customer`, `merchant`, `admin`), returning HTTP 403 Forbidden for unauthorized users.\n"
+            "Track payment states: `PENDING`, `AUTHORIZED`, `CAPTURED`, `PARTIALLY_REFUNDED`, `REFUNDED`, and `FAILED`.\n"
+            "Raise `InvalidStateTransitionError` on illegal transitions and lock rows with (`SELECT ... FOR UPDATE`) to avoid double-capture race conditions.\n"
+            "Retry gateway calls for `3 attempts` using delays of `5 seconds`, `15 seconds`, and `45 seconds`, with idempotency keys expiring after `24 hours` and `15 minutes` conflict window.\n"
+            "Keep `gross_amount` between `1.00` and `100000.00` inclusive, compute `gross_amount * (fee_bps / 10000)`, enforce `50000 records` CSV export limit, verify `X-Webhook-Timestamp`, and expose `GET /api/v1/reconciliation/daily`.\n"
+            "Do not use external cloud payment SDKs and never store CVV codes. Never skip signature verification on incoming gateway webhooks (`HMAC-SHA256`).\n"
+            "Structure Markdown sections: ### State Machine, ### Retry Policy, ### Ledger.\n"
+            "Return the Python code first, followed by a concise summary table. Thank you very much!"
+        )
+
+        # Classifier must NOT fracture `SELECT ... FOR UPDATE` or mark HTTP 403 RBAC as redundant
+        clf = PromptSegmentClassifier()
+        segs = clf.classify_prompt(orig)
+        redundant_texts = [s["segment"] for s in segs if s["is_redundant"]]
+        self.assertFalse(any("FOR UPDATE" in r for r in redundant_texts))
+        self.assertFalse(any("403" in r for r in redundant_texts))
+
+        # Valid compressed candidate using standard compact units (5/15/45s, 24h, 15m, 50,000 records, 1..100,000 inclusive)
+        cand_valid = (
+            "Act as a Python FastAPI architect; build payment service in `app/services/`.\n"
+            "Roles: `customer`, `merchant`, `admin`; HTTP 403 Forbidden if unauthorized.\n"
+            "States: `PENDING`, `AUTHORIZED`, `CAPTURED`, `PARTIALLY_REFUNDED`, `REFUNDED`, `FAILED`. "
+            "Raise `InvalidStateTransitionError` on invalid transition; lock via (`SELECT ... FOR UPDATE`) to prevent double-capture race conditions.\n"
+            "Retries: max `3 attempts` at `5/15/45s`; idempotency TTL `24h`, conflict window `15m`.\n"
+            "Enforce `gross_amount` between `1` and `100,000` inclusive; fee `gross_amount * (fee_bps / 10000)`; `50,000 records` CSV limit; verify `X-Webhook-Timestamp`; `GET /api/v1/reconciliation/daily`.\n"
+            "Never store CVV codes; no external cloud payment SDKs. Verify `HMAC-SHA256` webhook signatures.\n"
+            "Sections: ### State Machine, ### Retry Policy, ### Ledger. Return Python code first, followed by a summary table."
+        )
+        is_valid, missing = ConstraintValidator.validate_preservation(orig, cand_valid)
+        self.assertTrue(is_valid, f"Valid complex compression rejected unexpectedly: {missing}")
+        self.assertEqual(missing, [])
+        print("[PASS] test_complex_constraint_heavy_valid_compression_accepted")
+
+    def test_complex_constraint_violations_rejected_and_fallback_reason_reported(self):
+        """Altering numeric bounds, retry intervals, payment states, prohibitions, or sections rejects compression and reports fallback_reason."""
+        import asyncio
+        from ml.validator import ConstraintValidator
+
+        orig = (
+            "Track payment states: `PENDING`, `AUTHORIZED`, `CAPTURED`, `REFUNDED`, `FAILED`.\n"
+            "Retry `3 attempts` at `5 seconds`, `15 seconds`, and `45 seconds`.\n"
+            "Require `gross_amount` between `1` and `100000` inclusive.\n"
+            "Never store CVV codes. Return sections ### State Machine and ### Retry Policy. Thank you!"
+        )
+
+        # Case 1: Altered retry interval (45s -> 30s) & altered bound (100000 -> 99999)
+        bad_numbers = (
+            "States: `PENDING`, `AUTHORIZED`, `CAPTURED`, `REFUNDED`, `FAILED`. "
+            "Retry 3 attempts at 5s, 15s, 30s. `gross_amount` between 1 and 99999 inclusive. "
+            "Never store CVV codes. ### State Machine ### Retry Policy."
+        )
+        ok_num, miss_num = ConstraintValidator.validate_preservation(orig, bad_numbers)
+        self.assertFalse(ok_num)
+        self.assertTrue(any("45 seconds" in m for m in miss_num))
+        self.assertTrue(any("100000" in m for m in miss_num))
+
+        # Case 2: Dropped negative prohibition (CVV) & dropped state (REFUNDED)
+        bad_proh_state = (
+            "States: `PENDING`, `AUTHORIZED`, `CAPTURED`, `FAILED`. "
+            "Retry 3 attempts at 5/15/45s. `gross_amount` between 1 and 100000 inclusive. "
+            "### State Machine ### Retry Policy."
+        )
+        ok_ps, miss_ps = ConstraintValidator.validate_preservation(orig, bad_proh_state)
+        self.assertFalse(ok_ps)
+        self.assertTrue(any("REFUNDED" in m for m in miss_ps))
+        self.assertTrue(any("cvv" in m.lower() for m in miss_ps))
+
+        # Case 3: End-to-end fallback retains original prompt and populates exact fallback_reason
+        svc = LMStudioService()
+        with patch.object(svc, "check_health", new_callable=AsyncMock) as mock_health, \
+             patch.object(svc, "_call_chat_completion", new_callable=AsyncMock) as mock_chat:
+            mock_health.return_value = (True, ["gemma-4-e4b-it-qat"])
+            mock_chat.side_effect = [bad_numbers, bad_proh_state]
+
+            result, meta = asyncio.run(
+                svc.optimize_prompt(orig, token_service=self.token_service, return_ml_metadata=True)
+            )
+            self.assertEqual(result, orig)
+            self.assertTrue(meta["original_retained"])
+            self.assertFalse(meta["validation_passed"])
+            self.assertIn("Validation rejected candidate", meta.get("fallback_reason", ""))
+            self.assertGreater(len(meta["missing_constraints"]), 0)
+        print("[PASS] test_complex_constraint_violations_rejected_and_fallback_reason_reported")
+
+    def test_formula_validation_rejects_partial_operand_scatter(self):
+        """Formula validation must verify contiguous expressions and call args, rejecting 'sum/len' for 'sum(marks) / len(marks)'."""
+        from ml.validator import ConstraintValidator
+
+        orig = (
+            "Write `calculate_average(marks: list[float]) -> float` returning `sum(marks) / len(marks)`. "
+            "Raise ValueError if empty."
+        )
+        # Invalid: 'marks' appears in signature, while formula shrunk to 'sum/len'
+        cand_bad = "Implement `calculate_average(marks: list[float]) -> float`: sum/len. Raise ValueError if empty."
+        ok_bad, miss_bad = ConstraintValidator.validate_preservation(orig, cand_bad)
+        self.assertFalse(ok_bad)
+        self.assertTrue(any("sum(marks) / len(marks)" in m for m in miss_bad))
+
+        # Invalid: algebraic operator dropped ('price * discount / 100' instead of 'price * (1 - discount / 100)')
+        orig_alg = "Compute discount via `price * (1 - discount / 100)`."
+        ok_alg, miss_alg = ConstraintValidator.validate_preservation(orig_alg, "Compute via price * discount / 100.")
+        self.assertFalse(ok_alg)
+        self.assertTrue(any("formula" in m.lower() for m in miss_alg))
+
+        # Valid: preserves full expression cleanly
+        cand_good = "Implement `calculate_average(marks: list[float]) -> float`: sum(marks)/len(marks). Raise ValueError if empty."
+        ok_good, miss_good = ConstraintValidator.validate_preservation(orig, cand_good)
+        self.assertTrue(ok_good, f"Expected valid formula candidate to pass: {miss_good}")
+        print("[PASS] test_formula_validation_rejects_partial_operand_scatter")
+
+    def test_semantic_instruction_noun_preserved_and_dropped_rejected(self):
+        """Important instruction nouns (e.g., 'numbers' in 'Sort numbers ascending') must not be dropped."""
+        import asyncio
+        from ml.validator import ConstraintValidator
+
+        orig = "Sort numbers ascending."
+        ok_dropped, miss_dropped = ConstraintValidator.validate_preservation(orig, "Sort ascending.")
+        self.assertFalse(ok_dropped)
+        self.assertTrue(any("numbers" in m.lower() for m in miss_dropped))
+
+        ok_kept, miss_kept = ConstraintValidator.validate_preservation(orig, "Sort integers ascending.")
+        self.assertTrue(ok_kept, f"Expected synonym noun to pass: {miss_kept}")
+
+        svc = LMStudioService()
+        with patch.object(svc, "check_health", new_callable=AsyncMock) as mh, \
+             patch.object(svc, "_call_chat_completion", new_callable=AsyncMock) as mc:
+            mh.return_value = (True, ["gemma-4-e4b-it-qat"])
+            mc.side_effect = ["Sort ascending.", "Sort ascending."]
+            res, meta = asyncio.run(svc.optimize_prompt(orig, token_service=self.token_service, return_ml_metadata=True))
+            self.assertEqual(res, orig)
+            self.assertTrue(meta["original_retained"])
+            self.assertTrue(any("numbers" in m.lower() for m in meta["missing_constraints"]))
+        print("[PASS] test_semantic_instruction_noun_preserved_and_dropped_rejected")
+
+    def test_prohibition_singular_plural_equivalence_and_missing_security_rejection(self):
+        """Singular/plural variations (signature/signatures, webhook/webhooks) pass while missing security rules still fail."""
+        from ml.validator import ConstraintValidator
+
+        orig = (
+            "Never skip signature verification on incoming gateway webhook (`HMAC-SHA256`). "
+            "Never store raw passwords or CVV codes."
+        )
+        # Valid: singular 'webhook' -> plural 'webhooks', 'signature' -> 'signatures'
+        cand_valid = "Verify incoming gateway webhooks signatures (`HMAC-SHA256`). Never store raw password or CVV code."
+        ok_v, miss_v = ConstraintValidator.validate_preservation(orig, cand_valid)
+        self.assertTrue(ok_v, f"Expected singular/plural prohibition variations to pass: {miss_v}")
+
+        # Invalid: drops signature/HMAC verification entirely
+        cand_missing_sig = "Accept incoming gateway payloads. Never store raw passwords or CVV codes."
+        ok_ms, miss_ms = ConstraintValidator.validate_preservation(orig, cand_missing_sig)
+        self.assertFalse(ok_ms)
+        self.assertTrue(any("signature" in m.lower() for m in miss_ms))
+
+        # Invalid: drops password/CVV prohibition
+        cand_missing_pw = "Verify incoming gateway webhooks signatures (`HMAC-SHA256`)."
+        ok_mp, miss_mp = ConstraintValidator.validate_preservation(orig, cand_missing_pw)
+        self.assertFalse(ok_mp)
+        self.assertTrue(any("passwords" in m.lower() or "cvv" in m.lower() for m in miss_mp))
+        print("[PASS] test_prohibition_singular_plural_equivalence_and_missing_security_rejection")
+
 
 if __name__ == "__main__":
     unittest.main()

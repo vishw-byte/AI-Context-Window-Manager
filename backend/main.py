@@ -62,9 +62,9 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=ALLOWED_ORIGINS,
     allow_origin_regex=r"http://(localhost|127\.0\.0\.1)(:\d+)?",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Content-Type"],
 )
 
 
@@ -124,6 +124,19 @@ async def lmstudio_service_error_handler(request: Request, exc: Exception):
             "error": "LM Studio Processing Error",
             "message": str(exc),
             "recommendation": "Check LM Studio console logs or try with a smaller prompt.",
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    """Return a sanitized error response without exposing internal stack traces."""
+    return JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={
+            "error": "Internal Server Error",
+            "message": "An unexpected backend error occurred.",
+            "recommendation": "Check the local FastAPI terminal logs and try again.",
         },
     )
 

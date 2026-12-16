@@ -1,0 +1,53 @@
+{
+  "manifest_version": 3,
+  "name": "AI Context Window Manager",
+  "version": "0.1.0",
+  "description": "Analyze token counts and optimize prompts for ChatGPT, Google Gemini, and Claude using your local FastAPI backend and LM Studio.",
+  "permissions": [
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://chatgpt.com/*",
+    "https://gemini.google.com/*",
+    "https://claude.ai/*",
+    "http://127.0.0.1:18001/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://chatgpt.com/*"
+      ],
+      "js": [
+        "content/chatgpt-adapter.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://gemini.google.com/*"
+      ],
+      "js": [
+        "content/gemini-adapter.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "https://claude.ai/*"
+      ],
+      "js": [
+        "content/claude-adapter.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Open AI Context Window Manager"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  }
+}

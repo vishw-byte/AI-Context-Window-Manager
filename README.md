@@ -299,3 +299,30 @@ To verify that the live backend and LM Studio are communicating:
      -H "Content-Type: application/json" `
      -d '{"prompt": "Hello! Could you please write a Python function calculate_area(radius) that raises ValueError for negative radius? Thank you!", "context_budget": 4096}'
    ```
+
+---
+
+## 12. Browser Extension Security, Error Handling & Operations
+
+### Starting Backend & LM Studio for the Extension
+The Manifest V3 browser extension (`extension/`) targets `http://127.0.0.1:18001` (avoiding port `8000` conflicts):
+1. Start **LM Studio**, load `gemma-4-e4b-it-qat`, and start the local server on port `1234`.
+2. Start the FastAPI backend on port `18001`:
+   ```powershell
+   cd "c:\AI context Manager\backend"
+   .\venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 18001
+   ```
+
+### Security & Privacy Controls
+- **Minimal Permissions**: Only `"sidePanel"` permission is requested; host access is strictly limited to `https://chatgpt.com/*`, `https://gemini.google.com/*`, `https://claude.ai/*`, and `http://127.0.0.1:18001/*`.
+- **Sender & Message Validation**: `background.js`, `sidepanel.js`, and all three content adapters validate `sender.id === chrome.runtime.id` and restrict routed message types (`PING_ADAPTER`, `GET_PLATFORM_STATE`, `READ_PROMPT`).
+- **Read-Only Adapters**: Content scripts never auto-read, auto-paste, or auto-submit prompts; extraction happens only when **Read Prompt** is clicked.
+- **No External AI Cloud Calls**: All token counting (`tiktoken cl100k_base`) and prompt compression (`gemma-4-e4b-it-qat`) stay local.
+- **Sanitized Errors & XSS Protection**: Extension UI uses `.textContent` / `.value` (never `innerHTML`), `frontend/app.js` escapes dynamic values via `escapeHtml()`, and FastAPI catches unhandled exceptions with sanitized JSON `500` responses without exposing stack traces.
+
+### Error Handling & Known Limitations
+- **Pre-existing Tabs After Reload**: Refresh open ChatGPT/Gemini/Claude tabs once after reloading the extension so content scripts attach.
+- **Backend / LM Studio Offline**: Returns clear status banners (`Disconnected` / `LM Studio Offline`) while preserving the user's prompt in the Side Panel for retry.
+- **Navigation During Optimization**: Tab switches update the platform indicator silently without canceling or losing in-flight optimization results.
+- **Clipboard Denied**: Falls back from `navigator.clipboard.writeText` to `document.execCommand('copy')` and shows a manual-copy notice if both are blocked.
+- **Fallback Retention**: If Gemma produces an empty, truncated (`finish_reason="length"`), longer, or constraint-violating candidate after retry, the original prompt is safely retained (`is_fallback: true`).

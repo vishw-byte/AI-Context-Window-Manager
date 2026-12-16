@@ -50,6 +50,25 @@ TASK_VERBS = {
     "summarize",
     "construct",
     "transpile",
+    "act",
+    "add",
+    "provide",
+    "include",
+    "ensure",
+    "return",
+    "output",
+    "validate",
+    "handle",
+    "enforce",
+    "enforcing",
+    "reject",
+    "persist",
+    "execute",
+    "emit",
+    "redact",
+    "prevent",
+    "track",
+    "returning",
 }
 
 # Standalone greeting / fluff regex patterns
@@ -88,9 +107,22 @@ def segment_prompt(prompt: str) -> list[str]:
         if not line:
             continue
 
-        # Split on sentence terminators (. ! ?) followed by whitespace and capital letter, quote, or backtick
-        sub_sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z0-9\"'`«])", line)
+        # Mask inline backticked code spans before splitting so ellipses (`SELECT ... FOR UPDATE`)
+        # or filenames (`app.py`) never fracture inside backticks
+        backtick_spans: list[str] = []
+
+        def _mask_bt(match: re.Match) -> str:
+            idx = len(backtick_spans)
+            backtick_spans.append(match.group(0))
+            return f"__BACKTICK_SPAN_{idx}__"
+
+        protected_line = re.sub(r"`[^`\n]+`", _mask_bt, line)
+
+        # Split on sentence terminators (. ! ?) excluding ellipses (...)
+        sub_sentences = re.split(r"(?<!\.\.)(?<=[.!?])\s+(?=[A-Z0-9\"'`«_])", protected_line)
         for sub in sub_sentences:
+            for idx, original_span in enumerate(backtick_spans):
+                sub = sub.replace(f"__BACKTICK_SPAN_{idx}__", original_span)
             sub = sub.strip()
             if not sub:
                 continue
@@ -240,8 +272,10 @@ class PromptSegmentClassifier:
         """
         lower = text.lower()
 
-        # 1. Error / Exception types
+        # 1. Error / Exception types & HTTP status rules
         if re.search(r"\b[A-Z][a-zA-Z0-9]*(?:Error|Exception)\b", text):
+            return True
+        if re.search(r"\bHTTP\s*\d{3}\b", text, re.IGNORECASE):
             return True
 
         # 2. Function calls or code identifiers (snake_case, camelCase with parens, or backticked)
@@ -266,10 +300,47 @@ class PromptSegmentClassifier:
         if re.search(r"[><=]=?|\b(?:between|minimum|maximum|at\s+least|at\s+most|inclusive|exclusive)\b", lower):
             return True
 
-        # 5. Output format / section indicators (e.g. JSON, YAML, table, ### Section)
+        # 5. Output format / section / documentation indicators (e.g. JSON, YAML, table, docstrings, ### Section)
         if re.search(r"###?\s+[A-Za-z0-9]", text):
             return True
-        if any(fmt in lower for fmt in ["json", "yaml", "csv", "markdown", "table", "pydantic", "dataclass", "code first"]):
+        if any(
+            fmt in lower
+            for fmt in [
+                "json",
+                "yaml",
+                "csv",
+                "markdown",
+                "table",
+                "pydantic",
+                "dataclass",
+                "code first",
+                "docstring",
+                "docstrings",
+                "type hint",
+                "type hints",
+                "clean architecture",
+                "rest api",
+                "fastapi",
+                "code snippet",
+                "runnable code",
+                "rbac",
+                "jwt",
+                "oauth",
+                "hmac",
+                "sha256",
+                "idempoten",
+                "deadlock",
+                "concurrent",
+                "for update",
+                "webhook",
+                "backoff",
+                "rollback",
+            ]
+        ):
+            return True
+
+        # 5b. Role / persona directives (e.g. "act as a Python architect")
+        if re.search(r"\bact\s+as\s+(?:a|an|the)\b", lower):
             return True
 
         # 6. Action verbs indicating tasks (even if polite wording like "please" is present)
@@ -278,7 +349,7 @@ class PromptSegmentClassifier:
             return True
 
         # 7. Quantity numbers (e.g., "four test cases", "4 test cases", "256MB", "30 seconds")
-        if re.search(r"\b\d+\s*(?:test\s*cases?|ms|s|mb|gb|records|attempts|concurrent)\b", lower):
+        if re.search(r"\b\d+(?:,\d{3})*(?:\.\d+)?\s*(?:test\s*cases?|ms|s|seconds?|minutes?|mins?|hours?|hrs?|days?|mb|gb|kb|records?|attempts?|retries|concurrent)\b", lower):
             return True
         if re.search(r"\b(?:one|two|three|four|five|six|seven|eight|nine|ten)\s+test\s*cases?\b", lower):
             return True
