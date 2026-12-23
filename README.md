@@ -22,9 +22,10 @@ The **AI Context Window Manager** is an academic project designed to monitor and
 ## 2. Technologies Used
 
 * **Frontend**: HTML5, Vanilla CSS3 (Custom Design System with Blue/Teal accents), Vanilla JavaScript (ES6+).
-* **Backend**: Python 3.10+, FastAPI, Uvicorn (ASGI), Pydantic v2 (Data validation contracts), HTTPX (Async HTTP client).
+* **Backend**: Python 3.10+ (verified on 3.13.16), FastAPI, Uvicorn (ASGI), Pydantic v2 (Data validation contracts), HTTPX (Async HTTP client), `scikit-learn` (`TF-IDF` + `LogisticRegression` segment classifier).
 * **Tokenizer Engine**: OpenAI `tiktoken` (`cl100k_base` BPE) with offline caching and empirical heuristic fallback.
 * **AI Engine**: **LM Studio** local inference server running `gemma-4-e4b-it-qat` via OpenAI-compatible API (`/v1/chat/completions`).
+* **Browser Extension**: Chromium Extension Manifest V3 (`sidePanel` API) with read-only adapters for **ChatGPT**, **Google Gemini**, and **Claude**.
 
 ---
 
@@ -40,10 +41,15 @@ AI-context-Manager/
 │   ├── main.py                 # FastAPI application, CORS, and endpoint routing
 │   ├── requirements.txt        # Backend dependencies
 │   ├── .env.example            # Environment configuration template
-│   ├── .env                    # Local environment settings
-│   ├── test_api.py             # Automated unit & integration test suite (12 test cases)
+│   ├── .env                    # Local environment settings (git-ignored)
+│   ├── test_api.py             # Automated unit & regression test suite (55 test methods)
+│   ├── test_comparison_scenarios.py # Comparison scenario integration suite (7 test methods)
 │   ├── data/
-│   │   └── 9b5ad71b2ce5302211f9c61530b329a4922fc6a4 # Pre-cached BPE rank file for offline token counting
+│   │   └── 9b5ad71b2ce5302211f9c61530b329a4922fc6a4 # Pre-cached BPE rank file (git-ignored)
+│   ├── ml/
+│   │   ├── classifier.py       # 5-class TF-IDF + LogisticRegression prompt classifier
+│   │   ├── dataset.py          # 200 labeled segments (40 per class)
+│   │   └── validator.py        # Structural ConstraintValidator (17 keys / 14 groups)
 │   ├── schemas/
 │   │   ├── __init__.py
 │   │   ├── requests.py         # PromptAnalyzeRequest, PromptOptimizeRequest
@@ -53,6 +59,8 @@ AI-context-Manager/
 │       ├── token_service.py    # Independent BPE and heuristic token counter
 │       ├── lmstudio_service.py # LM Studio OpenAI-compatible API client & prompt optimizer
 │       └── ollama_service.py   # Backward-compatibility alias adapter
+├── extension/                  # Manifest V3 Chrome/Edge Side Panel extension & JS test suites
+├── docs/                       # Capstone documentation (01–14, diagrams/, screens/)
 ├── README.md                   # Documentation, setup guide, and presentation notes
 └── .gitignore                  # Git ignore rules for Python, venv, and cache files
 ```
@@ -115,12 +123,13 @@ pip install -r requirements.txt
 ```
 
 ### Step 3: Verify Environment Configuration
-Configuration values in `backend/.env`:
+Configuration values in `backend/.env` (matching `backend/.env.example`):
 ```env
 # LM Studio OpenAI-Compatible API Configuration
 LMSTUDIO_BASE_URL=http://127.0.0.1:1234/v1
 LMSTUDIO_MODEL=gemma-4-e4b-it-qat
-LMSTUDIO_TIMEOUT=60.0
+LMSTUDIO_TIMEOUT=240.0
+LMSTUDIO_READ_TIMEOUT=90.0
 
 # Backward compatibility fallbacks
 OLLAMA_HOST=http://127.0.0.1:1234/v1
@@ -133,16 +142,17 @@ BACKEND_PORT=8000
 ```
 
 ### Step 4: Run the Backend Server
+Both `frontend/app.js` and `extension/shared/api-client.js` target port **`18001`** (overriding `.env` fallback default `BACKEND_PORT=8000`):
 ```powershell
-uvicorn main:app --reload --host 127.0.0.1 --port 8000
+uvicorn main:app --reload --host 127.0.0.1 --port 18001
 ```
-* **API Documentation**: Open [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) in your browser for Swagger UI.
+* **API Documentation**: Open [http://127.0.0.1:18001/docs](http://127.0.0.1:18001/docs) in your browser for Swagger UI.
 
 ### Step 5: Run Automated Tests
 ```powershell
-python -m unittest test_api.py
+python -m unittest test_api test_comparison_scenarios -v
 ```
-*(All 12 test cases run in < 0.2s using isolated mocks without requiring a live LM Studio instance).*
+*(All `62` Python tests—`55` in `test_api.py` and `7` in `test_comparison_scenarios.py`—run in ~`3.3s` using isolated mocks without requiring a live LM Studio instance. Extension syntax and Node integration suites run via `node extension/tests/*.test.js`.)*
 
 ---
 
@@ -287,15 +297,15 @@ To verify that the live backend and LM Studio are communicating:
 2. **Start the FastAPI Backend**:
    ```powershell
    cd "c:\AI context Manager\backend"
-   .\venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 8000 --reload
+   .\venv\Scripts\uvicorn.exe main:app --host 127.0.0.1 --port 18001 --reload
    ```
 3. **Query Backend Health**:
    ```powershell
-   curl http://127.0.0.1:8000/api/health
+   curl http://127.0.0.1:18001/api/health
    ```
 4. **Test Live Prompt Optimization**:
    ```powershell
-   curl -X POST "http://127.0.0.1:8000/api/optimize" `
+   curl -X POST "http://127.0.0.1:18001/api/optimize" `
      -H "Content-Type: application/json" `
      -d '{"prompt": "Hello! Could you please write a Python function calculate_area(radius) that raises ValueError for negative radius? Thank you!", "context_budget": 4096}'
    ```
